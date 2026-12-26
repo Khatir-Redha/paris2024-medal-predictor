@@ -84,8 +84,12 @@ with gr.Blocks(title="Paris 2024") as demo:
             gen = gr.Plot()
     with gr.Tab("Schedule and venues"):
         line = gr.Plot()
-        gr.Plot(px.scatter_map(VEN, lat="lat", lon="lon", hover_name="venue", zoom=10.5,
-                               map_style="open-street-map"))
+        venue_map = px.scatter_map(VEN, lat="lat", lon="lon", hover_name="venue", zoom=10.5,
+                                   center={"lat": 48.87, "lon": 2.32}, map_style="open-street-map")
+        venue_map.update_traces(marker={"size": 14, "color": "#d62728"})
+        venue_map.update_layout(height=500, margin={"l": 0, "r": 0, "t": 0, "b": 0})
+        page = venue_map.to_html(include_plotlyjs="cdn", default_height="500px")
+        gr.HTML(f'<iframe srcdoc="{html.escape(page)}" width="100%" height="520" style="border:0"></iframe>')
     with gr.Tab("AI prediction"):
         ai_tab.build()
     ins, outs = [noc, sport, types], [k, donut, bar, world, sun, cont, age, age_violin, gen, line, who]
