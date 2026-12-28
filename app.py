@@ -98,4 +98,9 @@ with gr.Blocks(title="Paris 2024") as demo:
     who.change(card, who, profile)
 
 if __name__ == "__main__":
-    demo.launch()
+    import os
+    port = os.getenv("PORT")  # set by Render
+    demo.launch(
+        server_name="0.0.0.0" if port else "127.0.0.1",
+        server_port=int(port) if port else 7860,
+    )
