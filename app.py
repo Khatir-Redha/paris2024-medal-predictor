@@ -91,7 +91,7 @@ with gr.Blocks(title="Paris 2024") as demo:
         page = venue_map.to_html(include_plotlyjs="cdn", default_height="500px")
         gr.HTML(f'<iframe srcdoc="{html.escape(page)}" width="100%" height="520" style="border:0"></iframe>')
     with gr.Tab("AI prediction"):
-        ai_tab.build()
+        ai_tab.build_ai_tab()
     ins, outs = [noc, sport, types], [k, donut, bar, world, sun, cont, age, age_violin, gen, line, who]
     for c in ins: c.change(overview, ins, outs)
     demo.load(overview, ins, outs)

@@ -1,66 +1,73 @@
-import os, time, gradio as gr, joblib, numpy as np, pandas as pd
+import os, time, joblib, gradio as gr, pandas as pd
 
 model = joblib.load("model.joblib")
-run = None
-if os.getenv("WANDB_API_KEY"):
+F = ["discipline_name", "gender", "stage", "participant_country_code", "rank", "start_order", "gap_pct"]
+LABELS = {"discipline_name": "Sport", "gender": "Gender", "stage": "Previous round",
+          "participant_country_code": "Country", "gap_pct": "Gap to that race winner",
+          "rank": "Place in previous round", "start_order": "Lane in the final"}
+assert set(F) == set(model.feature_names_in_), "app inputs and saved model don't match: retrain"
+_enc = model[0].named_transformers_["onehotencoder"]
+COUNTRIES = sorted(_enc.categories_[3])
+_run = None
+
+def _log(data):
+    global _run
+    if not os.getenv("WANDB_API_KEY"):
+        return False
     import wandb
-    run = wandb.init(project="seds-2026-medal", name="inference", job_type="monitoring")
+    if _run is None:
+        _run = wandb.init(project="olympic-medal-mlops", job_type="inference")
+    _run.log(data)
+    return True
 
-NAMES = ["Seed", "Gap to fastest", "Gap to 3rd fastest", "Finalists",
-         "Improvement between rounds", "Previous race place", "Rounds raced"]
+def _proba(values):
+    return float(model.predict_proba(pd.DataFrame([values])[F])[0, 1])
 
-def log(data):
-    if run: run.log(data)
-
-COLS = ["Finalist", "Previous time (s)", "Previous place", "First-round time (s, optional)"]
-EXAMPLE = [["Athlete %s" % c, t, pl, None] for c, t, pl in zip("ABCDEFGH",
-           [47.2, 47.5, 47.8, 48.0, 48.1, 48.2, 48.3, 48.4], [1, 1, 2, 2, 3, 3, 4, 4])]
-
-def to3(p):
-    z=np.log(p/(1-p)); lo,hi=-20,20
-    for _ in range(60):
-        c=(lo+hi)/2
-        if (1/(1+np.exp(-(z+c)))).sum()>3: hi=c
-        else: lo=c
-    return 1/(1+np.exp(-(z+c)))
-def predict(table):
+def predict(sport, gender, country, stage, place, lane, mine, best):
     start = time.time()
-    d = table.copy()
-    d.columns = ["name", "t", "place", "first"]
-    for c in ["t", "place", "first"]:
-        d[c] = pd.to_numeric(d[c], errors="coerce")
-    d = d.dropna(subset=["t", "place"])
-    if len(d) < 6 or (d.t <= 0).any() or (d.place < 1).any():
-        raise gr.Error("Enter at least 6 finalists, each with a positive time and place.")
-    third = d.t.nsmallest(3).iloc[-1]
-    x = pd.DataFrame({
-        "seed": d.t.rank(method="min"), "gap_best": (d.t / d.t.min() - 1) * 100,
-        "gap_third": (d.t / third - 1) * 100, "finalists": len(d),
-        "change": ((d.t / d["first"] - 1) * 100).fillna(0), "prev_rank": d.place,
-        "rounds": d["first"].notna().astype(int) + 1})[list(model.feature_names_in_)]
-    p = to3(model.predict_proba(x)[:, 1].clip(1e-6, 1 - 1e-6))
-    effect = model[1].coef_[0] * model[0].transform(x)
-    why = [NAMES[abs(row).argmax()] + (" (helps)" if row[abs(row).argmax()] > 0 else " (hurts)")
-           for row in effect]
-    result = pd.DataFrame({"Finalist": d["name"], "Medal probability (%)": (p * 100).round(1),
-                           "Main factor": why}).sort_values("Medal probability (%)", ascending=False)
-    if run: log({"query": wandb.Table(dataframe=d.astype(str)), "prediction": wandb.Table(dataframe=result)})
-    log({"mean_probability": float(p.mean()), "max_probability": float(p.max()),
-         "finalists": len(d), "latency_ms": (time.time() - start) * 1000})
-    return result
+    if place is not None and mine is not None and best is not None and place == 1 and mine != best:
+        raise gr.Error("If you placed 1st, your result and the winner's result must be the same.")
+    if None in (sport, gender, country, stage, place, lane, mine, best) or place < 1 or lane < 1 or mine <= 0 or best <= 0:
+        raise gr.Error("Fill in every field. Place and lane start at 1.")
+    x = {"discipline_name": sport, "gender": gender, "stage": stage, "rank": place, "start_order": lane,
+         "participant_country_code": country, "gap_pct": abs(mine / best - 1) * 100}
+    p = _proba(x)
+    why = pd.DataFrame([[LABELS[f], round(100 * (p - _proba({**x, f: model.typical_[f]})), 1)] for f in F],
+                       columns=["Factor", "Points compared with a typical value"])
+    _log({**x, "probability": p, "predicted_medal": int(p >= model.threshold_),
+          "latency_ms": (time.time() - start) * 1000})
+    verdict = "Medal predicted" if p >= model.threshold_ else "No medal predicted"
+    return {"Medal": p, "No medal": 1 - p}, why, verdict
 
-def feedback(value):
-    log({"feedback": int(value == "Looks right")})
-    gr.Info("Thanks, recorded." if run else "W&B is off, so this wasn't saved.")
+def feedback(value, verdict):
+    if not verdict:
+        raise gr.Error("Make a prediction first.")
+    saved = _log({"feedback": int(value == "Looks right"), "feedback_on": verdict})
+    gr.Info("Recorded." if saved else "W&B is off, so this wasn't saved.")
 
-def build():
-    gr.Markdown("## Medal chances before the final\nEnter every finalist in one timed event. "
-                "Probabilities are adjusted to add up to three medals, so include ALL finalists. They are estimates, not guarantees.")
-    table = gr.Dataframe(value=EXAMPLE, headers=COLS, type="pandas", interactive=True,
-                         datatype=["str", "number", "number", "number"])
-    go = gr.Button("Predict medal probabilities", variant="primary")
-    out = gr.Dataframe(label="Predictions")
-    vote = gr.Radio(["Looks right", "Looks wrong"], label="Feedback")
-    go.click(predict, table, out)
-    vote.input(feedback, vote)
+def build_ai_tab():
+    gr.Markdown("### Will this finalist win a medal?\nSwimming, athletics (races, jumps and throws), rowing and canoe sprint.")
+    with gr.Row():
+        with gr.Column():
+            inputs = [
+                gr.Dropdown(["Swimming", "Athletics", "Rowing", "Canoe Sprint"], value="Swimming", label="Sport"),
+                gr.Radio([("Men", "M"), ("Women", "W"), ("Mixed", "X")], value="M", label="Gender"),
+                gr.Dropdown(COUNTRIES, value="USA", label="Country code"),
+                gr.Radio([("Heat / qualification", "Heat"), ("Semifinal", "Semifinal")], value="Semifinal", label="Previous round"),
+                gr.Number(label="Place in that race", value=1, precision=0),
+                gr.Number(label="Lane / start position in the final", value=4, precision=0),
+                gr.Number(label="Your result in that race (seconds or metres)", value=47.5),
+                gr.Number(label="Race winner's result", value=47.2)]
+            go = gr.Button("Predict", variant="primary")
+        with gr.Column():
+            out = gr.Label(label="Probability")
+            verdict = gr.Textbox(label="Verdict")
+            why = gr.Dataframe(label="Why")
+            vote = gr.Radio(["Looks right", "Looks wrong"], label="Feedback")
+    go.click(predict, inputs, [out, why, verdict])
+    vote.input(feedback, [vote, verdict])
 
+if __name__ == "__main__":
+    with gr.Blocks() as demo:
+        build_ai_tab()
+    demo.launch()
