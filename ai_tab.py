@@ -14,11 +14,16 @@ def _log(data):
     global _run
     if not os.getenv("WANDB_API_KEY"):
         return False
-    import wandb
-    if _run is None:
-        _run = wandb.init(project="olympic-medal-mlops", job_type="inference")
-    _run.log(data)
-    return True
+    try:
+        import wandb
+        if _run is None:
+            _run = wandb.init(project="olympic-medal-mlops", job_type="inference",
+                              settings=wandb.Settings(init_timeout=60))
+        _run.log(data)
+        return True
+    except Exception as e:
+        print("W&B logging failed:", type(e).__name__, e, flush=True)
+        return False
 
 def _proba(values):
     return float(model.predict_proba(pd.DataFrame([values])[F])[0, 1])
