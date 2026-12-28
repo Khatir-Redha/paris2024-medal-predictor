@@ -69,7 +69,8 @@ def build_ai_tab():
             verdict = gr.Textbox(label="Verdict")
             why = gr.Dataframe(label="Why")
             vote = gr.Radio(["Looks right", "Looks wrong"], label="Feedback")
-    go.click(predict, inputs, [out, why, verdict])
+        go.click(predict, inputs, [out, why, verdict])
+        go.click(lambda: None, None, vote)
     vote.input(feedback, [vote, verdict])
 
 if __name__ == "__main__":
